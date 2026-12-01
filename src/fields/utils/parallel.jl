@@ -93,10 +93,15 @@ end
 @inline function can_overlap_halo(itr::CartesianIndices, fields, edges)
     # Topology border iterators cover the full bulk, not arbitrary subdomains
     # (for example the even half of a checkerboard field).
-    itr.indices[1:4] == fields[1].topology.bulk_sites.indices || return false
-    hw = maximum(u -> halo_is_valid(u, edges) ? 0 : get_halo_width(u), fields)
+    ndims(itr) in (4, 5) || return false
+    sites = itr.indices[1:4]
     parts = fields[1].topology.numprocs_cart
-    return all(d -> parts[d] == 1 || length(itr.indices[d]) >= 2hw, 1:4)
+    all(fields) do u
+        halo_is_valid(u, edges) ||
+            (u.topology.bulk_sites.indices == sites && u.topology.numprocs_cart == parts)
+    end || return false
+    hw = maximum(u -> halo_is_valid(u, edges) ? 0 : get_halo_width(u), fields)
+    return all(d -> parts[d] == 1 || length(sites[d]) > 2hw, 1:4)
 end
 
 # GPU gauge/tensor kernels carry the direction as the last iterator dimension.
@@ -323,11 +328,12 @@ end
 @inline function _foreachindex_reduce_global!(out, init, op, f, captured, itr...)
     iblock = groupidx().x
     ithread = threadidx().x
+    i = ithread + (iblock - Int32(1)) * groupdim().x
     itr_lengths = length.(itr)
 
-    if ithread <= sum(itr_lengths)
-        iitr, i = get_iterator_index(ithread, itr_lengths)
-        out_i = @inline f(init, itr[iitr][i], captured)
+    if i <= sum(itr_lengths)
+        iitr, local_index = get_iterator_index(i, itr_lengths)
+        out_i = @inline f(init, itr[iitr][local_index], captured)
     else
         out_i = init
     end

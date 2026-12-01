@@ -149,7 +149,6 @@ function _partialschur(D, arnoldi, mindim, maxdim, nev, tol, restarts, which)
 
         sort!(ritz.ord, 1, maxdim, QuickSort, ArnoldiMethod.OrderPerm(ritz.λs, ordering))
 
-        @show norm(H)
         isconverged.H_frob_norm[] = norm(H)
 
         effective_nev = ArnoldiMethod.include_conjugate_pair(T, ritz, nev)

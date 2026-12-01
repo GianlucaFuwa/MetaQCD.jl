@@ -52,7 +52,8 @@ macro field_constructor(struct_name, kwargs...)
             quote
                 function $(struct_name){$(base_types...)}(
                     $(base_args...);
-                    numprocs_cart=(1, 1, 1, 1), halo_width=0, no_halo=false, halo_valid=Ref(false)
+                    numprocs_cart=(1, 1, 1, 1), halo_width=0, no_halo=false,
+                    halo_valid=HaloValidity()
                 ) where {$(var_types...)}
                     numprocs = prod(numprocs_cart)
                     M = numprocs > 1 && !no_halo

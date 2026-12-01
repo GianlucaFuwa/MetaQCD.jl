@@ -99,8 +99,14 @@ function test_fderivative(;
 
         coord = (2, 3, 1, 1)
         site = SiteCoords(coord...)
+        owns_link = site in eachindex(U)
+        comm = U.topology.comm_cart
+        @test mpi_allreduce(Int(owns_link), +, comm) == 1
         μ = 3
         ΔH = 0.000001
+
+        calc_dSfdU_bare!(dSfdU, action, U, ψ, nothing, NoSmearing())
+        calc_dSfdU_bare!(dSfdU_smeared, action, U, ψ, temp_force, smearing)
 
         for group_direction in 1:8
             # Unsmeared
@@ -133,39 +139,27 @@ function test_fderivative(;
                 action, smearing.Usmeared_multi[end], ψ
             )
 
-            calc_dSfdU_bare!(dSfdU, action, U, ψ, nothing, NoSmearing())
-            calc_dSfdU_bare!(dSfdU_smeared, action, U, ψ, temp_force, smearing)
-
-            if site in eachindex(U)
-                daction_proj = real(multr(im * λ[group_direction], dSfdU[μ, site]))
-                daction_proj_smeared = real(multr(im * λ[group_direction], dSfdU_smeared[μ, site]))
+            generator = im * λ[group_direction]
+            local_projections = if owns_link
+                [real(multr(generator, force[μ, site])) for force in (dSfdU, dSfdU_smeared)]
             else
-                daction_proj = 1.0
-                daction_proj_smeared = 1.0
+                zeros(2)
             end
+            projections = mpi_allreduce(local_projections, +, comm)
+            differences = (
+                (action_new_fwd - action_new_bwd) / 2ΔH,
+                (action_new_fwd_smeared - action_new_bwd_smeared) / 2ΔH,
+            )
 
-            symm_diff = (action_new_fwd - action_new_bwd) / 2ΔH
-            symm_diff_smeared = (action_new_fwd_smeared - action_new_bwd_smeared) / 2ΔH
-
-            relerrors[group_direction, 1] = (symm_diff - daction_proj) / symm_diff
-            relerrors[group_direction, 2] =
-                (symm_diff_smeared - daction_proj_smeared) / symm_diff_smeared
-
-            if group_direction == 1
-                @show daction_proj
-                @show symm_diff
+            for (i, label) in enumerate(("unsmeared", "smeared"))
+                fd, force = differences[i], projections[i]
+                relerrors[group_direction, i] = (fd - force) / fd
+                if do_test
+                    @testset "$label, generator $group_direction" begin
+                        @test isapprox(fd, force; rtol=0.1, atol=1e-5)
+                    end
+                end
             end
-
-            if mpi_amroot()
-                println("================= Group direction $(group_direction) =================")
-                println("/ Rel. error (unsmeared): \t", relerrors[group_direction, 1])
-                println("/ Rel. error (smeared):   \t", relerrors[group_direction, 2])
-            end
-        end
-
-        if mpi_amroot() && do_test
-            println()
-            @test sum(relerrors[:, 2]) / length(relerrors[:, 2]) < 1e-1
         end
     end
 
@@ -173,7 +167,7 @@ function test_fderivative(;
     return relerrors
 end
 
-# AMDGPU.@allowscalar test_fderivative(;
-#     single_flavor=true, backend=ROCBackend, numprocs_cart=(1, 1, 1, mpi_size())
-# )
-# test_fderivative(; dirac="wilson", eoprec=true, numprocs_cart=(1, 1, 1, mpi_size()), csw=1.0)
+if abspath(PROGRAM_FILE) == @__FILE__
+    include("run_derivative_test.jl")
+    run_derivative_test(test_fderivative; single_flavor=true)
+end

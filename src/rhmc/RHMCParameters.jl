@@ -101,8 +101,8 @@ function calc_coefficients(
     err_m = maximum(check(r_m, quiet=true, refinement=100)[2])
     n_m = degree(r_m)
 
-    β_p = -Float64.(poles(r_p))
-    β_m = -Float64.(poles(r_m))
+    β_p = -Float64.(real.(poles(r_p)))
+    β_m = -Float64.(real.(poles(r_m)))
 
     # Sample xs — log-space for better small-x resolution
     xs_p = exp10.(range(log10(lambda_low), log10(lambda_high); length=100))

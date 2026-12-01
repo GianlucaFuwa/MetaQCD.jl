@@ -3,7 +3,6 @@ using MetaQCD
 using MetaQCD.Utils
 using MetaQCD.Measurements: top_charge_deriv!
 using Test
-# using AMDGPU
 
 function test_derivative(
     ; backend=CPU,
@@ -41,7 +40,6 @@ function test_derivative(
         # gaction_old = calc_gauge_action(U)
         # topcharge_old = top_charge(U)
 
-        # Test for smearing with 5 steps and stout parameter 0.12
         smearing = StoutSmearing(U; numlayers=5, rho=0.12)
 
         staples = Colorfield(U)
@@ -54,8 +52,16 @@ function test_derivative(
 
         coord = (2, 3, 1, 2)
         site = SiteCoords(coord...)
+        owns_link = site in eachindex(U)
+        comm = U.topology.comm_cart
+        @test mpi_allreduce(Int(owns_link), +, comm) == 1
         μ = 3
         ΔH = 0.00001
+
+        calc_dSdU_bare!(dSdU, staples, U, nothing, NoSmearing())
+        calc_dSdU_bare!(dSdU_smeared, staples, U, temp_force, smearing)
+        top_charge_deriv_bare!(Clover(), dQdU, fieldstrength, U, nothing, NoSmearing())
+        top_charge_deriv_bare!(Clover(), dQdU_smeared, fieldstrength, U, temp_force, smearing)
 
         for group_direction in 1:8
             # Unsmeared
@@ -84,72 +90,29 @@ function test_derivative(
             gaction_new_bwd_smeared = calc_gauge_action(smearing.Usmeared_multi[end])
             topcharge_new_bwd_smeared = top_charge(Clover(), smearing.Usmeared_multi[end])
 
-            calc_dSdU_bare!(dSdU, staples, U, nothing, NoSmearing())
-            calc_dSdU_bare!(dSdU_smeared, staples, U, temp_force, smearing)
-            top_charge_deriv_bare!(Clover(), dQdU, fieldstrength, U, nothing, NoSmearing())
-            top_charge_deriv_bare!(Clover(), dQdU_smeared, fieldstrength, U, temp_force, smearing)
-
-            if site in eachindex(U)
-                dgaction_proj = real(multr(im * λ[group_direction], dSdU[μ, site]))
-                dtopcharge_proj = real(multr(im * λ[group_direction], dQdU[μ, site]))
-                dgaction_proj_smeared = real(multr(im * λ[group_direction], dSdU_smeared[μ, site]))
-                dtopcharge_proj_smeared = real(
-                    multr(im * λ[group_direction], dQdU_smeared[μ, site])
-                )
+            generator = im * λ[group_direction]
+            local_projections = if owns_link
+                [real(multr(generator, force[μ, site]))
+                 for force in (dSdU, dSdU_smeared, dQdU, dQdU_smeared)]
             else
-                dgaction_proj = 1.0
-                dtopcharge_proj = 1.0
-                dgaction_proj_smeared = 1.0
-                dtopcharge_proj_smeared = 1.0
+                zeros(4)
             end
+            projections = mpi_allreduce(local_projections, +, comm)
+            differences = (
+                (gaction_new_fwd - gaction_new_bwd) / 2ΔH,
+                (gaction_new_fwd_smeared - gaction_new_bwd_smeared) / 2ΔH,
+                (topcharge_new_fwd - topcharge_new_bwd) / 2ΔH,
+                (topcharge_new_fwd_smeared - topcharge_new_bwd_smeared) / 2ΔH,
+            )
 
-            # if group_direction == 8
-            #     @show gaction_new_fwd_smeared, dgaction_proj_smeared
-            #     @show topcharge_new_fwd_smeared, dtopcharge_proj_smeared
-            # end
-
-            ga_symm_diff = (gaction_new_fwd - gaction_new_bwd) / 2ΔH
-            tc_symm_diff = (topcharge_new_fwd - topcharge_new_bwd) / 2ΔH
-            ga_symm_diff_smeared = (gaction_new_fwd_smeared - gaction_new_bwd_smeared) / 2ΔH
-            tc_symm_diff_smeared = (topcharge_new_fwd_smeared - topcharge_new_bwd_smeared) / 2ΔH
-
-            relerrors[group_direction, 1] = (ga_symm_diff - dgaction_proj) / ga_symm_diff
-            relerrors[group_direction, 2] =
-                (ga_symm_diff_smeared - dgaction_proj_smeared) / ga_symm_diff_smeared
-            relerrors[group_direction, 3] = (tc_symm_diff - dtopcharge_proj) / tc_symm_diff
-            relerrors[group_direction, 4] =
-                (tc_symm_diff_smeared - dtopcharge_proj_smeared) / tc_symm_diff_smeared
-
-            if mpi_amroot()
-                println("================= Group direction $(group_direction) =================")
-                println(
-                    "/ GA rel. error (unsmeared): \t", (ga_symm_diff - dgaction_proj) / ga_symm_diff
-                )
-                println(
-                    "/ GA rel. error (smeared):   \t",
-                    (ga_symm_diff_smeared - dgaction_proj_smeared) / ga_symm_diff_smeared,
-                )
-                println("")
-                println(
-                    "/ TC rel. error (unsmeared): \t",
-                    (tc_symm_diff - dtopcharge_proj) / tc_symm_diff,
-                )
-                println(
-                    "/ TC rel. error (smeared):   \t",
-                    (tc_symm_diff_smeared - dtopcharge_proj_smeared) / tc_symm_diff_smeared,
-                )
-            end
-        end
-
-        if mpi_amroot()
-            println()
-
-            @testset "Gauge Action derivative" begin
-                @test sum(relerrors[:, 2]) / length(relerrors[:, 2]) < 1e-4
-            end
-
-            @testset "Clover derivative" begin
-                @test sum(relerrors[:, 4]) / length(relerrors[:, 4]) < 1e-4
+            for (i, label) in enumerate(("gauge", "smeared gauge", "Clover", "smeared Clover"))
+                fd, force = differences[i], projections[i]
+                relerrors[group_direction, i] = (fd - force) / fd
+                if mpi_amroot()
+                    @testset "$label, generator $group_direction" begin
+                        @test isapprox(fd, force; rtol=1e-4, atol=1e-8)
+                    end
+                end
             end
         end
     end
@@ -171,4 +134,7 @@ function top_charge_deriv_bare!(kind_of_charge, dU, F, U, temp_force, smearing)
     return nothing
 end
 
-# AMDGPU.@allowscalar test_derivative(; backend=ROCBackend, numprocs_cart=(1, 1, 1, mpi_size()))
+if abspath(PROGRAM_FILE) == @__FILE__
+    include("run_derivative_test.jl")
+    run_derivative_test(test_derivative)
+end

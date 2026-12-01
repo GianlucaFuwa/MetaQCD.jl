@@ -5,12 +5,12 @@ using Random
 using Test
 using Polyester
 
-include("./test_halo_gpu_control.jl")
 include("./test_fermion_field_cache.jl")
 include("./test_io.jl")
 include("./test_checkpoint.jl")
 include("./test_meas.jl")
 include("./test_derivative.jl")
+include("./test_partitioned_gauge_force.jl")
 include("./test_fderivative.jl")
 include("./test_update.jl")
 include("./test_gflow.jl")
@@ -30,6 +30,7 @@ function runtests(; backend=CPU, numprocs_cart=(1, 1, 1, 1))
         elseif mpi_size() == 2
             test_measurements(; backend, numprocs_cart=(1, 1, 2, 1), halo_width=2)
         elseif mpi_size() == 4
+            test_partitioned_gauge_force(backend)
             test_measurements(; backend, numprocs_cart=(1, 2, 2, 1), halo_width=2)
         elseif mpi_size() == 8
             test_measurements(; backend, numprocs_cart=(2, 2, 2, 1), halo_width=2)

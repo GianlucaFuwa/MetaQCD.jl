@@ -16,18 +16,29 @@ struct MetaMeasurements
     tau_int::Dict{String,NTuple{2,Float64}}
     ensemblename::String
     ensemblepath::String
-    function MetaMeasurements(ensemblename::String; name=nothing)
-        _dir = if isabspath(ensemblename)
-            @assert isdir(ensemblename) """
-            Ensemble \"$(ensemblename)\" could not be found or doesn't exist.
-            """
-            ensemblename
+    function MetaMeasurements(
+        ensemblename::String; name=nothing, concatenate=false, checkpoint_interval=0, numtherm=0
+    )
+        if !concatenate
+            _dir = if isabspath(ensemblename)
+                @assert isdir(ensemblename) """
+                Ensemble \"$(ensemblename)\" could not be found or doesn't exist.
+                """
+                ensemblename
+            else
+                path = joinpath(splitpath(@__DIR__())[1:end-2]...) * "/ensembles/$(ensemblename)/"
+                @assert isdir(path) """
+                Ensemble \"$(ensemblename)\" could not be found or doesn't exist.
+                """
+                path
+            end
         else
-            path = joinpath(splitpath(@__DIR__())[1:end-2]...) * "/ensembles/$(ensemblename)/"
-            @assert isdir(path) """
-            Ensemble \"$(ensemblename)\" could not be found or doesn't exist.
-            """
-            path
+            @assert isabspath(ensemblename)
+            @assert checkpoint_interval > 0
+            __dir = joinpath(splitpath(ensemblename)[1:end-1])
+            ensemble = splitpath(ensemblename)[end]
+            runs = match_runs(__dir, ensemble)
+            _dir = concatenate_runs(runs, ensemble, checkpoint_interval, numtherm)
         end
 
         dir = joinpath(_dir, "measurements")
@@ -353,11 +364,11 @@ RecipesBase.@recipe function hadroncorrelator(
         tmp2 = if with_errs
             try
                 if it != div(T, 2)+1
-                    u1 = uwreal(_tmp1[start_idx:end], "$(str(it)) $(sessid)")
-                    u2 = uwreal(_tmp2[start_idx:end], "$(str(it)) $(sessid)")
+                    u1 = uwreal(_tmp1[start_idx:end], "$(sessid)")
+                    u2 = uwreal(_tmp2[start_idx:end], "$(sessid)")
                     u = (u1 + u2) / 2
                 else
-                    u = uwreal(_tmp1[start_idx:end], "$(str(it)) $(sessid)")
+                    u = uwreal(_tmp1[start_idx:end], "$(sessid)")
                 end
                 uwerr(u)
                 u
@@ -365,12 +376,12 @@ RecipesBase.@recipe function hadroncorrelator(
                 if it != div(T, 2)+1
                     r1 = analyze(_tmp1[start_idx:end], Bootstrap())
                     r2 = analyze(_tmp2[start_idx:end], Bootstrap())
-                    u1 = uwreal([r1["mean"], r1["stderr"]], "$(str(it)) $(sessid) bb")
-                    u2 = uwreal([r2["mean"], r2["stderr"]], "$(str(it)) $(sessid) bb")
+                    u1 = uwreal([r1["mean"], r1["stderr"]], "$(sessid) bb")
+                    u2 = uwreal([r2["mean"], r2["stderr"]], "$(sessid) bb")
                     u = (u1 + u2) / 2
                 else
                     r = analyze(_tmp1[start_idx:end], Bootstrap())
-                    u = uwreal([r["mean"], r["stderr"]], "$(str(it)) $(sessid) bb")
+                    u = uwreal([r["mean"], r["stderr"]], "$(sessid) bb")
                 end
                 uwerr(u)
                 u
@@ -722,20 +733,20 @@ RecipesBase.@recipe function pcacmass(
             try
                 # PP
                 if it != div(T, 2) + 1
-                    u1 = uwreal(pp1[start_idx_pp:end], "$(pp)_$(it) $(sessid)")
-                    u2 = uwreal(pp2[start_idx_pp:end], "$(pp)_$(jt) $(sessid)")
+                    u1 = uwreal(pp1[start_idx_pp:end], "$(sessid)")
+                    u2 = uwreal(pp2[start_idx_pp:end], "$(sessid)")
                     upp = (u1 + u2) / 2
                 else
-                    upp = uwreal(pp1[start_idx_pp:end], "$(pp)_$(it) $(sessid)")
+                    upp = uwreal(pp1[start_idx_pp:end], "$(sessid)")
                 end
 
                 # AP
                 if it != div(T, 2) + 1
-                    u1 = uwreal(ap1[start_idx_ap:end], "$(ap)_$(it) $(sessid)")
-                    u2 = uwreal(ap2[start_idx_ap:end], "$(ap)_$(jt) $(sessid)")
+                    u1 = uwreal(ap1[start_idx_ap:end], "$(sessid)")
+                    u2 = uwreal(ap2[start_idx_ap:end], "$(sessid)")
                     uap = (u1 - u2) / 2
                 else
-                    uap = uwreal(ap1[start_idx_ap:end], "$(ap)_$(it) $(sessid)")
+                    uap = uwreal(ap1[start_idx_ap:end], "$(sessid)")
                 end
 
                 uwerr(upp)
@@ -753,17 +764,17 @@ RecipesBase.@recipe function pcacmass(
                     upp = (
                         uwreal(
                             [r1["mean"], r1["stderr"]],
-                            "$(pp)_$(it) $(sessid) bb"
+                            "$(sessid) bb"
                         ) +
                         uwreal(
                             [r2["mean"], r2["stderr"]],
-                            "$(pp)_$(jt) $(sessid) bb"
+                            "$(sessid) bb"
                         )
                     ) / 2
                 else
                     upp = uwreal(
                         [r1["mean"], r1["stderr"]],
-                        "$(pp)_$(it) $(sessid) bb"
+                        "$(sessid) bb"
                     )
                 end
 
@@ -774,17 +785,17 @@ RecipesBase.@recipe function pcacmass(
                     uap = (
                         uwreal(
                             [r1["mean"], r1["stderr"]],
-                            "$(ap)_$(it) $(sessid) bb"
+                            "$(sessid) bb"
                         ) -
                         uwreal(
                             [r2["mean"], r2["stderr"]],
-                            "$(ap)_$(jt) $(sessid) bb"
+                            "$(sessid) bb"
                         )
                     ) / 2
                 else
                     uap = uwreal(
                         [r1["mean"], r1["stderr"]],
-                        "$(ap)_$(it) $(sessid) bb"
+                        "$(sessid) bb"
                     )
                 end
 
@@ -839,7 +850,7 @@ RecipesBase.@recipe function pcacmass(
             with_errs && uwerr(u)
             u
         catch _
-            with_errs ? uwreal([0.0, 0.0], "pcac_$(i)") : 0.0
+            with_errs ? uwreal([0.0, 0.0], "$(sessid)") : 0.0
         end
 
         push!(mpcac, tmp2)

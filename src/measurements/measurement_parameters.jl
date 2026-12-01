@@ -26,6 +26,17 @@ end
     measure_every::Int64 = 10
     type::Vector{String} = ["clover"]
     methodname::String = "topological_charge"
+    cutoff::Union{Nothing,Float64} = nothing
+    dirac_type::String = "staggered"
+    mass::Float64 = 0.0
+    boundary_condition::String = "antiperiodic"
+    r::Float64 = 1.0
+    csw::Float64 = 0.0
+    nev::Int64 = 16
+    maxdim::Int64 = 4nev
+    tol::Union{Nothing,Float64} = nothing
+    restarts::Int64 = 200
+    renormalization::Float64 = 1.0
 end
 
 @kwdef mutable struct WilsonLoopParameters <: MeasurementParameters

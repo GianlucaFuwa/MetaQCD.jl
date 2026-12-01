@@ -15,7 +15,7 @@ using ..Utils
 
 import ..DiracOperators: Daggered, DdaggerD, StaggeredDiracOperator, WilsonDiracOperator
 import ..DiracOperators: StaggeredEOPreDiracOperator, StaggeredHoelblingDiracOperator
-import ..DiracOperators: ArnoldiWorkspaceMeta, get_eigenvalues, num_dirac, even_odd, solve_dirac!
+import ..DiracOperators: ArnoldiWorkspaceMeta, partialschur!, get_eigenvalues, num_dirac, even_odd, solve_dirac!
 import ..DiracOperators: FermionAction, calc_fermion_action, sample_pseudofermions!
 import ..DiracOperators: StaggeredTypeOperator, staggered_η, staggered_ϵ
 import ..Fields: WilsonGaugeAction, SymanzikTreeGaugeAction, SymanzikTadGaugeAction
@@ -59,6 +59,7 @@ include("measure_gauge_action.jl")
 include("measure_plaquette.jl")
 include("measure_polyakov.jl")
 include("measure_wilson_loop.jl")
+include("spectral_projector.jl")
 include("measure_topological_charge.jl")
 include("measure_energy_density.jl")
 include("measure_meson_correlator.jl")

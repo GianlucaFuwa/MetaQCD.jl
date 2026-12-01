@@ -14,54 +14,23 @@ end
     return CartesianIndices(new_ranges)
 end
 
-@inline function shrink_bulk(bulk::CartesianIndices{4}, stencil_radius)
+@inline function shrink_bulk(
+    bulk::CartesianIndices{4}, stencil_radius, numprocs_cart=(2, 2, 2, 2)
+)
     new_ranges = ntuple(Val(4)) do i
         irange = bulk.indices[i]
-        new_first = first(irange) + stencil_radius
-        new_last = last(irange) - stencil_radius
-        @assert new_first <= new_last
-        range(new_first, new_last)
+        width = stencil_radius * (numprocs_cart[i] > 1)
+        (first(irange) + width):(last(irange) - width)
     end
 
     return CartesianIndices(new_ranges)
 end
 
-@inline function shrink_bulk(bulk::CartesianIndices{5}, stencil_radius)
-    new_ranges = ntuple(Val(4)) do i
-        irange = bulk.indices[i+1]
-        new_first = first(irange) + stencil_radius
-        new_last = last(irange) - stencil_radius
-        @assert new_first <= new_last
-        range(new_first, new_last)
-    end
-    
-    directional = bulk.indices[end]
-    return CartesianIndices((new_ranges..., directional))
-end
-
-@inline function shrink_bulk(bulk::CartesianIndices{4}, stencil_radius, numprocs_cart)
-    new_ranges = ntuple(Val(4)) do i
-        irange = bulk.indices[i]
-        new_first = first(irange) + stencil_radius * (numprocs_cart[i]>1)
-        new_last = last(irange) - stencil_radius * (numprocs_cart[i]>1)
-        @assert new_first <= new_last
-        range(new_first, new_last)
-    end
-
-    return CartesianIndices(new_ranges)
-end
-
-@inline function shrink_bulk(bulk::CartesianIndices{5}, stencil_radius, numprocs_cart)
-    new_ranges = ntuple(Val(4)) do i
-        irange = bulk.indices[i]
-        new_first = first(irange) + stencil_radius * (numprocs_cart[i]>1)
-        new_last = last(irange) - stencil_radius * (numprocs_cart[i]>1)
-        @assert new_first <= new_last
-        range(new_first, new_last)
-    end
-
-    directional = bulk.indices[end]
-    return CartesianIndices((new_ranges..., directional))
+@inline function shrink_bulk(
+    bulk::CartesianIndices{5}, stencil_radius, numprocs_cart=(2, 2, 2, 2)
+)
+    sites = shrink_bulk(CartesianIndices(bulk.indices[1:4]), stencil_radius, numprocs_cart)
+    return CartesianIndices((sites.indices..., bulk.indices[5]))
 end
 
 function next_div32(n::Integer)

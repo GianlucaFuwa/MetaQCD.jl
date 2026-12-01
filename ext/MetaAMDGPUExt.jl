@@ -100,10 +100,6 @@ function Fields.mpi_assign_device!(::ROCBackend, _id)
     Fields.DEVICE_ID[] = id
     dev = AMDGPU.device()
     Fields.MAX_SHMEM[] = AMDGPU.HIP.properties(dev).maxSharedMemoryPerMultiProcessor
-    println(
-        "rank=", mpi_myrank(),
-        " exportable_pool=", AMDGPU.memory_pool_exportable(),
-    )
     return nothing
 end
 
@@ -114,7 +110,7 @@ function Fields.launch_foreachindex_global!(
     total == 0 && return nothing
 
     if Fields.TUNE_KERNELS == Val(true)
-        key = (:foreach, typeof(f), Fields.float_type(captured[1]), typeof(itr))
+        key = (:foreach, typeof(f), typeof(captured), typeof(itr))
         groupsize = get!(Fields.KERNEL_CACHE, key) do 
             wanted_items = nextpow(2, total)
             max_block_size = min(1024, total)
@@ -145,51 +141,53 @@ end
 function Fields.launch_foreachindex_reduce_global!(
     ::ROCBackend, out, op, f, captured, itr::Tuple, groupsize, stream=AMDGPU.stream()
 )
-    all(isempty, itr) && return out
-    total = sum(length, itr)
-    total == 0 && return nothing
-    compute_shmem(items) = items * sizeof(typeof(out))
+    # Allocation, kernel writes, and the final reduction share one stream.
+    return AMDGPU.stream!(stream) do
+        all(isempty, itr) && return out
+        total = sum(length, itr)
+        total == 0 && return nothing
+        compute_shmem(items) = items * sizeof(typeof(out))
 
-    if Fields.TUNE_KERNELS == Val(true)
-        key = (:foreach_reduce, typeof(f), Fields.float_type(captured[1]), typeof(itr))
-        groupsize = get!(Fields.KERNEL_CACHE, key) do
-            wanted_items = nextpow(2, total)
-            max_block_size = min(1024, total)
-            compute_items(max_items) = wanted_items > max_items ? prevpow(2, max_items) : wanted_items
-            max_shmem = max_block_size |> compute_items |> compute_shmem
-            out_vec = AMDGPU.zeros(typeof(out), 256)
-            kernel = if length(itr) == 1
-                @roc launch=false _foreachindex_reduce_global!(
-                    out_vec, out, op, f, captured, itr[1]
-                )
-            else
-                @roc launch=false _foreachindex_reduce_fused!(
-                    out_vec, out, op, f, captured, itr
-                )
+        if Fields.TUNE_KERNELS == Val(true)
+            key = (:foreach_reduce, typeof(f), typeof(captured), typeof(itr))
+            groupsize = get!(Fields.KERNEL_CACHE, key) do
+                wanted_items = nextpow(2, total)
+                max_block_size = min(1024, total)
+                compute_items(max_items) = wanted_items > max_items ? prevpow(2, max_items) : wanted_items
+                max_shmem = max_block_size |> compute_items |> compute_shmem
+                out_vec = AMDGPU.zeros(typeof(out), 256)
+                kernel = if length(itr) == 1
+                    @roc launch=false _foreachindex_reduce_global!(
+                        out_vec, out, op, f, captured, itr[1]
+                    )
+                else
+                    @roc launch=false _foreachindex_reduce_fused!(
+                        out_vec, out, op, f, captured, itr
+                    )
+                end
+                config = launch_configuration(kernel; max_block_size)
+                min(wanted_items, prevpow(2, config.groupsize))
             end
-            config = launch_configuration(kernel; max_block_size)
-            min(wanted_items, prevpow(2, config.groupsize))
         end
+
+        gridsize = cld(total, groupsize)
+
+        # perform the actual reduction
+        out_vec = AMDGPU.fill(out, maximum(gridsize))
+        reduce_shmem = compute_shmem(groupsize)
+
+        if length(itr) == 1
+            @roc gridsize=gridsize groupsize=groupsize shmem=reduce_shmem stream=stream _foreachindex_reduce_global!(
+                out_vec, out, op, f, captured, itr[1],
+            )
+        else
+            @roc gridsize=gridsize groupsize=groupsize shmem=reduce_shmem stream=stream _foreachindex_reduce_fused!(
+                out_vec, out, op, f, captured, itr,
+            )
+        end
+
+        return reduce(op, out_vec)
     end
-
-    gridsize = cld(total, groupsize)
-
-    # perform the actual reduction
-    out_vec = AMDGPU.fill(out, maximum(gridsize))
-    reduce_shmem = compute_shmem(groupsize)
-
-    if length(itr) == 1 
-        @roc gridsize=gridsize groupsize=groupsize shmem=reduce_shmem stream=stream _foreachindex_reduce_global!(
-            out_vec, out, op, f, captured, itr[1],
-        )
-    else
-        @roc gridsize=gridsize groupsize=groupsize shmem=reduce_shmem stream=stream _foreachindex_reduce_fused!(
-            out_vec, out, op, f, captured, itr,
-        )
-    end
-
-    result = reduce(op, out_vec)
-    return result
 end
 
 @inline Fields.threadidx() = workitemIdx()

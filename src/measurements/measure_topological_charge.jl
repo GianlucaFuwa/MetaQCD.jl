@@ -1,8 +1,13 @@
-struct TopologicalChargeMeasurement{T} <: AbstractMeasurement
+struct TopologicalChargeMeasurement{T,TP} <: AbstractMeasurement
     TC_dict::Dict{String,Float64} # topological charge definition => value
     filename::T
+    projector::TP
     function TopologicalChargeMeasurement(
-        U::Gaugefield; filename="", TC_methods=["clover"], flow=NoSmearing()
+        U::Gaugefield;
+        filename="",
+        TC_methods=["clover"],
+        flow=NoSmearing(),
+        spectral_options...,
     )
         TC_dict = Dict{String,Float64}()
 
@@ -19,9 +24,17 @@ struct TopologicalChargeMeasurement{T} <: AbstractMeasurement
                 end
 
                 TC_dict["improved"] = 0.0
+            elseif method == "spectral_projector"
+                TC_dict["spectral_projector"] = 0.0
             else
                 error("Topological charge method $method not supported")
             end
+        end
+
+        projector = if haskey(TC_dict, "spectral_projector")
+            SpectralProjector(U; cutoff=nothing, spectral_options...)
+        else
+            nothing
         end
 
         if !isnothing(filename) && filename != "" && mpi_amroot(mpi_comm_instance())
@@ -48,7 +61,7 @@ struct TopologicalChargeMeasurement{T} <: AbstractMeasurement
         end
 
         T = typeof(rpath)
-        return new{T}(TC_dict, rpath)
+        return new{T,typeof(projector)}(TC_dict, rpath, projector)
     end
 end
 
@@ -60,6 +73,17 @@ function TopologicalChargeMeasurement(
         filename=filename,
         TC_methods=params.type,
         flow=flow,
+        cutoff=params.cutoff,
+        dirac_type=params.dirac_type,
+        mass=params.mass,
+        boundary_condition=params.boundary_condition,
+        r=params.r,
+        csw=params.csw,
+        nev=params.nev,
+        maxdim=params.maxdim,
+        tol=isnothing(params.tol) ? sqrt(eps(float_type(U))) : params.tol,
+        restarts=params.restarts,
+        renormalization=params.renormalization,
     )
 end
 
@@ -75,7 +99,11 @@ function measure(
     iflow, τ = isnothing(flow) ? (0, 0.0) : flow
 
     for method in keys(TC_dict)
-        TC_dict[method] = top_charge(U, method)
+        TC_dict[method] = if method == "spectral_projector"
+            top_charge(m.projector, U)
+        else
+            top_charge(U, method)
+        end
     end
 
     for method in keys(TC_dict)
@@ -226,22 +254,22 @@ function top_charge_deriv!(
     c = T(fac / 4π^2)
     fieldstrength_eachsite!(kind_of_charge, F, U)
 
-    parallelfor(eachindex(dU, F, U), B, Val(M), (F,), (U,), (F, U); do_edges=Val(true)) do site, (F, U)
+    parallelfor(eachindex(dU, F, U), B, Val(M), (U, F), (dU,), (U, F, dU); do_edges=Val(true)) do site, (U, F, dU)
         tmp = top_charge_deriv_kernel(U, F, site, kind_of_charge, Val(1))
         dU[1, site] = c * tmp
     end
 
-    parallelfor(eachindex(dU, F, U), B, Val(M), (F,), (U,), (F, U); do_edges=Val(true)) do site, (F, U)
+    parallelfor(eachindex(dU, F, U), B, Val(M), (U, F), (dU,), (U, F, dU); do_edges=Val(true)) do site, (U, F, dU)
         tmp = top_charge_deriv_kernel(U, F, site, kind_of_charge, Val(2))
         dU[2, site] = c * tmp
     end
 
-    parallelfor(eachindex(dU, F, U), B, Val(M), (F,), (U,), (F, U); do_edges=Val(true)) do site, (F, U)
+    parallelfor(eachindex(dU, F, U), B, Val(M), (U, F), (dU,), (U, F, dU); do_edges=Val(true)) do site, (U, F, dU)
         tmp = top_charge_deriv_kernel(U, F, site, kind_of_charge, Val(3))
         dU[3, site] = c * tmp
     end
 
-    parallelfor(eachindex(dU, F, U), B, Val(M), (F,), (U,), (F, U); do_edges=Val(true)) do site, (F, U)
+    parallelfor(eachindex(dU, F, U), B, Val(M), (U, F), (dU,), (U, F, dU); do_edges=Val(true)) do site, (U, F, dU)
         tmp = top_charge_deriv_kernel(U, F, site, kind_of_charge, Val(4))
         dU[4, site] = c * tmp
     end

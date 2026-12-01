@@ -102,7 +102,13 @@ function test_measurements(; backend=CPU, numprocs_cart=(1, 1, 1, 1), halo_width
     return nothing
 end
 
-# test_measurements(; backend=ROCBackend, numprocs_cart=(1, 1, 1, mpi_size()))
+if length(ARGS)==1 && ARGS[1]=="rocm"
+    using AMDGPU
+elseif length(ARGS)==1 && ARGS[1]=="cuda"
+    using CUDA
+    # CUDA.@allowscalar test_derivative(; backend=CUDABackend, numprocs_cart=(1, 1, 1, mpi_size()))
+end
+test_measurements(; backend=ROCBackend, numprocs_cart=(1, 1, 1, mpi_size()))
 # test_measurements(numprocs_cart=(1, 2, 1, 2))
 # test_measurements(numprocs_cart=(2, 1, 1, 2))
 # test_measurements(numprocs_cart=(1, 2, 2, 1))

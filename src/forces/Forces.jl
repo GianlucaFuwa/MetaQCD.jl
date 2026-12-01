@@ -49,7 +49,7 @@ meaning that the gauge fields in `smearing` are the smeared versions of `U`
 Daming Li "The Calulation of Force in Lattice Quantum Chromodynamics" (2022)
 [doi:10.11648/j.ajpa.20221001.12](https://doi.org/10.11648/j.ajpa.20221001.12)
 """
-function calc_dSfdU_bare!(dU, fermion_action, U, ϕ, ::Any, ::NoSmearing, ::Bool)
+function calc_dSfdU_bare!(dU, fermion_action, U, ϕ, ::Any, ::NoSmearing, ::Bool=false)
     calc_dSfdU!(dU, fermion_action, U, ϕ) # Defined in each operators respective file
     return nothing
 end

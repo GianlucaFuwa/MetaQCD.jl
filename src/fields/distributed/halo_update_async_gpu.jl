@@ -33,10 +33,9 @@ end
 
 # A plan owns only communication metadata/buffers, never the field itself. It is
 # cached by that field's HaloValidity and is discarded when a field is deepcopied.
-struct HaloExchangePlan{FS,TS,IS,DB,MB,ST,EV,PH}
-    from_sites::FS
-    to_sites::TS
-    index_sites::IS
+struct HaloExchangePlan{IS,DB,MB,ST,EV,PH}
+    from_indices::IS
+    to_indices::IS
     sendbufs::DB
     recvbufs::DB
     mpi_sendbufs::MB
@@ -65,33 +64,33 @@ end
 function make_halo_plan(u::AbstractMPIField{B}, edges::Val{E}) where {B,E}
     dims = Tuple(findall(>(1), u.topology.numprocs_cart))
     faces = Tuple((dim, dir) for dim in dims for dir in 1:2)
-    from_sites = map(f -> exchange_sites(u, f..., edges), faces)
-    to_sites = map(f -> exchange_sites(u, f..., edges, true), faces)
-    index_sites = map(s -> add_all_indices(u, s), from_sites)
+    field = halo_storage_field(u)
+    from_indices = map(f -> add_all_indices(field, exchange_sites(u, f..., edges)), faces)
+    to_indices = map(f -> add_all_indices(field, exchange_sites(u, f..., edges, true)), faces)
     sendbufs = map(f -> u.sendbuf[2(f[1]-1)+f[2]], faces)
     recvbufs = map(f -> u.recvbuf[2(f[1]-1)+f[2]], faces)
     staged = B != CPU && MPI_IS_GPUAWARE == Val(false)
     # Transfer only the packed face prefix, even though the existing field
     # buffers have capacity for extended corner-propagation slabs.
     send_storage = if staged
-        map((b, s) -> Vector{eltype(b)}(undef, length(s)), sendbufs, index_sites)
+        map((b, s) -> Vector{eltype(b)}(undef, length(s)), sendbufs, from_indices)
     else
         sendbufs
     end
     recv_storage = if staged
-        map((b, s) -> Vector{eltype(b)}(undef, length(s)), recvbufs, index_sites)
+        map((b, s) -> Vector{eltype(b)}(undef, length(s)), recvbufs, to_indices)
     else
         recvbufs
     end
     mpi_sendbufs = map(
         (b, s) -> Utils.MPI.Buffer(b, length(s), Utils.MPI.Datatype(eltype(b))),
         send_storage,
-        index_sites,
+        from_indices,
     )
     mpi_recvbufs = map(
         (b, s) -> Utils.MPI.Buffer(b, length(s), Utils.MPI.Datatype(eltype(b))),
         recv_storage,
-        index_sites,
+        to_indices,
     )
     neighbors = [
         mpi_cart_shift(u.topology.comm_cart, dim - 1, 1)[dir] for (dim, dir) in faces
@@ -100,9 +99,8 @@ function make_halo_plan(u::AbstractMPIField{B}, edges::Val{E}) where {B,E}
     n = length(faces)
     phases = E ? Tuple(i:i+1 for i in 1:2:n) : (1:n,)
     return HaloExchangePlan(
-        from_sites,
-        to_sites,
-        index_sites,
+        from_indices,
+        to_indices,
         sendbufs,
         recvbufs,
         mpi_sendbufs,
@@ -131,15 +129,15 @@ function halo_plan(u, edges::Val{E}) where {E}
     return make_halo_plan(u, edges)
 end
 
-@inline halo_pack_field(u) = u
-@inline halo_pack_map(u) = Val(false)
-@inline halo_source_index(u, index, ::Val{false}) = linear_index(u, index)
+@inline halo_storage_field(u) = u
+@inline halo_storage_map(u) = Val(false)
+@inline halo_storage_index(u, index, ::Val{false}) = linear_index(u, index)
 
-@inline function halo_source_index(u, site::CartesianIndex{4}, ::Val{true})
+@inline function halo_storage_index(u, site::CartesianIndex{4}, ::Val{true})
     return linear_index(u, map_to_half(site, u.topology.bulk_sites_padded))
 end
 
-@inline function halo_source_index(u, index::CartesianIndex{5}, ::Val{true})
+@inline function halo_storage_index(u, index::CartesianIndex{5}, ::Val{true})
     site = CartesianIndex(index.I[2:5])
     mapped = map_to_half(site, u.topology.bulk_sites_padded)
     return linear_index(u, CartesianIndex((index[1], mapped.I...)))
@@ -148,7 +146,7 @@ end
 @inline function pack_halo_site!(i, captured)
     field, buffers, sites, lengths, mapping = captured
     face, local_index = get_iterator_index(i, lengths)
-    @inbounds buffers[face][local_index] = field.U[halo_source_index(
+    @inbounds buffers[face][local_index] = field.U[halo_storage_index(
         field, sites[face][local_index], mapping
     )]
     return nothing
@@ -156,11 +154,11 @@ end
 
 function pack_halos!(u::AbstractMPIField{B}, plan, phase) where {B}
     buffers = plan.sendbufs[phase]
-    sites = plan.index_sites[phase]
+    sites = plan.from_indices[phase]
     lengths = length.(sites)
     _parallelfor(
         pack_halo_site!,
-        (halo_pack_field(u), buffers, sites, lengths, halo_pack_map(u)),
+        (halo_storage_field(u), buffers, sites, lengths, halo_storage_map(u)),
         1:sum(lengths),
         B,
         256;
@@ -169,12 +167,25 @@ function pack_halos!(u::AbstractMPIField{B}, plan, phase) where {B}
     return nothing
 end
 
-# Receive buffers may still be read by the previous application's fill kernels.
-# GPU-aware MPI is not stream ordered: ensure they are reusable before posting.
+@inline function unpack_halo_site!(i, captured)
+    field, buffer, sites, mapping = captured
+    @inbounds field.U[halo_storage_index(field, sites[i], mapping)] = buffer[i]
+    return nothing
+end
+
 function exchange_phase!(
     u::AbstractMPIField{B}, plan, phase, tag_base, stream, destination
 ) where {B}
     isempty(phase) && return nothing
+    record_stream_event!(B(), plan.producer_event, stream)
+    wait_stream_event!(B(), plan.pack_stream, plan.producer_event)
+    t = overlap_timing_start()
+    pack_halos!(u, plan, phase)
+    overlap_timing_add!(:halo_pack_launch, t)
+    # MPI is not stream ordered. This fence covers the pack and any receive
+    # buffer initialization queued on the caller's stream before MPI uses it.
+    t = overlap_timing_start()
+    synchronize(B(), plan.pack_stream)
     for i in phase
         mpi_irecv!(
             plan.mpi_recvbufs[i],
@@ -184,15 +195,6 @@ function exchange_phase!(
             tag=tag_base + plan.tags[i],
         )
     end
-    record_stream_event!(B(), plan.producer_event, stream)
-    wait_stream_event!(B(), plan.pack_stream, plan.producer_event)
-    t = overlap_timing_start()
-    pack_halos!(u, plan, phase)
-    overlap_timing_add!(:halo_pack_launch, t)
-    # MPI may consume a device buffer immediately. This is the one necessary
-    # pack-to-MPI host fence, shared by every face in this phase.
-    t = overlap_timing_start()
-    synchronize(B(), plan.pack_stream)
     if plan.staged
         for i in phase
             copyto!(
@@ -200,7 +202,7 @@ function exchange_phase!(
                 1,
                 plan.sendbufs[i],
                 1,
-                length(plan.index_sites[i]),
+                length(plan.from_indices[i]),
             )
         end
     end
@@ -227,11 +229,17 @@ function exchange_phase!(
                     1,
                     plan.mpi_recvbufs[i].data,
                     1,
-                    length(plan.index_sites[i]),
+                    length(plan.to_indices[i]),
                 )
                 synchronize(B(), default_stream(B()))
             end
-            fill_halo!(u, plan.recvbufs[i], plan.to_sites[i]; stream=plan.fill_stream)
+            sites = plan.to_indices[i]
+            _parallelfor(
+                unpack_halo_site!,
+                (halo_storage_field(u), plan.recvbufs[i], sites, halo_storage_map(u)),
+                1:length(sites), B, 256;
+                stream=plan.fill_stream,
+            )
         end
     end
     overlap_timing_add!(:halo_wait_fill, t)
@@ -250,6 +258,7 @@ function begin_halo_update!(
         u = fields[i]
         halo_is_valid(u, do_edges) && return nothing
         plan = halo_plan(u, do_edges)
+        # A previous exchange may still be unpacking into the field.
         synchronize(get_backend(u)(), plan.fill_stream)
         for phase in plan.phases
             exchange_phase!(u, plan, phase, 8(i - 1), stream, destination)

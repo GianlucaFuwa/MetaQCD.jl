@@ -42,6 +42,14 @@ Base.@propagate_inbounds Base.setindex!(u::Expfield{CPU}, v, μsite) =
 ######################
 
 #### GPU Indexing ####
+@inline function add_all_indices(::Expfield{B}, siterange::CartesianIndices) where {B}
+    return CartesianIndices((siterange.indices..., 4))
+end
+
+@inline function add_all_indices(::Expfield{CPU}, siterange::CartesianIndices)
+    return CartesianIndices((4, siterange.indices...))
+end
+
 Base.@propagate_inbounds function Base.getindex(
     u::Expfield{B,T}, ii::Integer
 ) where {B,T}

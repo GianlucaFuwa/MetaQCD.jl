@@ -29,6 +29,9 @@ even_odd(f::SpinorfieldEO) = f
 
 const MPISpinorfieldEO{B,T,ND} = SpinorfieldEO{B,T,true,ND}
 
+@inline halo_storage_field(f::SpinorfieldEO) = f.parent
+@inline halo_storage_map(::SpinorfieldEO) = Val(true)
+
 @inline num_dirac(::SpinorfieldEO{B,T,M,ND}) where {B,T,M,ND} = ND
 LinearAlgebra.checksquare(f::SpinorfieldEO) = length(f) * num_dirac(f) * num_colors(f)
 function Base.eltype(::Type{SpinorfieldEO}, ::Type{T}, ::Val{ND}) where {T,ND}

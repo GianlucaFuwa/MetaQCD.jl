@@ -54,31 +54,36 @@ function parallelfor(
 
 ### Halo Exchange Optimization
 
-The system optimizes performance by tracking halo validation status:
-- Only validates halos that are out of date
-- Marks halos as invalid when they're modified
-- Saves computational time by avoiding unnecessary validation
+Distributed fields track face validity and edge/corner validity. A face exchange
+can satisfy nearest-neighbor kernels such as staggered hopping. Gauge staples, Clover
+field strength, and stout smearing require `do_edges=Val(true)`. A write to the field's
+bulk invalidates both kinds of halos. For kernel writes, list the output field in
+`invalidated`. For direct writes, call `invalidate_halo!` on every rank before using
+the field in another distributed stencil. Fields with a legacy single validity flag
+cache full exchanges and repeat face-only exchanges.
+
+The Clover force reads neighboring gauge links and field-strength tensors. Its
+kernel validates both inputs with edges enabled and invalidates the force field
+after writing it.
 
 ## Communication Hiding
 
-### Configuration
-
-Communication can be hidden behind computation using the `HIDE_COMMS` compile-time variable. Configure this in `LocalPreferences.toml`:
+Set `MPI_HIDE_COMMUNICATION` in `LocalPreferences.toml` before loading MetaQCD.
 
 ```toml
 [MetaQCD]
-MPI_HIDE_COMMUNICATION = false  # Set to true to enable communication hiding
+MPI_HIDE_COMMUNICATION = true
 ```
 
-### How It Works
-
-When `HIDE_COMMS = true`, the system:
-1. Splits kernels into two parts:
-   - First: Processes indices independent of halos
-   - Second: Processes remaining indices
-2. Executes halo exchange asynchronously using Julia's `@spawn` and task mechanism on CPUs
-and hardware queues (streams) on GPUs
-3. Overlaps computation with communication for better performance
+With this option, `parallelfor` launches the interior on a separate GPU stream while
+MPI exchanges halos. The remaining sites are covered by disjoint boundary slabs.
+The interior removes a band of the widest invalid halo in each partitioned lattice
+dimension. A five-dimensional GPU iterator uses `(x, y, z, t, direction)` and keeps
+the direction range intact. Thin partitions and subdomain iterators
+use the full kernel after exchange. The GPU sum path uses the same interior and
+boundary decomposition. Its fused ROCm boundary reduction indexes sites using
+both the block and lane index and performs scratch initialization, kernel launches,
+and the final reduction on the selected stream.
 
 ### Kernel Tuning
 
@@ -143,15 +148,49 @@ All topology information is stored in a [`FieldTopology`](../../src/fields/distr
 
 ### Halo Implementation
 
-Halos are implemented using **ghost cells**, i.e., padding around the original array.
-This complex halo structure is **completely abstracted away** from the user through:
-
-- **Overloaded `getindex` and `setindex!`**: These methods on `AbstractField` types automatically determine which halo array needs to be accessed based on the requested index
-- **Simplified Indexing**: Using [OffsetArrays.jl](https://github.com/JuliaArrays/OffsetArrays.jl), each partition's fields maintain the correct **global indices**, including halos
-- **Transparent Usage**: Users can index fields naturally without worrying about the underlying halo storage implementation
-
-This abstraction allows developers to write code as if working with a single, continuous array while benefiting from the optimized separate halo storage underneath.
+The field stores its bulk and ghosts in an offset-indexed array. Stencils use global
+lattice coordinates, with padded coordinates at the boundary of each partition.
+Ghosts are exchanged only on partitioned axes.
 
 ### Halo Exchange Strategy
 
-The system uses an **extended face propagation scheme** for handling edges and corners in halo exchanges. This approach simplifies implementation compared to handling edges and corners separately, making the code more maintainable and less error-prone.
+- Face-only exchange packs the two bulk faces of each partitioned axis and transfers
+  them in one phase. The ranges transverse to each face are restricted to the bulk.
+- Full exchange processes partitioned axes in x, y, z, t order. Each slab extends into
+  halos from earlier axes, so unpacking one axis must finish before the next axis packs
+  its slabs. The two sides use distinct MPI tags, including when both neighbors are
+  the same rank.
+- The exchange plan uses each field's storage layout for both packing and unpacking.
+  The MPI count covers the actual slab, including its stored components. An even–odd
+  spinor maps physical sites into its checkerboard storage on both ends and transfers
+  each stored component unchanged.
+- The pack stream waits for the caller's prior work. The host waits for packing before
+  posting MPI requests. With `MPI_IS_GPUAWARE = false`, only the active buffer
+  prefixes are copied through host memory. Once a receive completes, the fill stream
+  writes the ghost sites. Stream events order any dependent pack and boundary work
+  after the fill. The public `update_halo!` waits for both sends and fills before
+  returning.
+
+### ROCm Regression Checks
+
+From the repository root, precompile once before launching MPI:
+
+```sh
+julia --project -e 'using AMDGPU; using MetaQCD'
+```
+
+Use the launcher configured for MPI.jl. For example, with `mpiexecjl` on the path:
+
+```sh
+mpiexecjl --project -n 4 julia test/test_halo_gpu_control.jl rocm 2,2,1,1
+mpiexecjl --project -n 4 julia test/test_derivative.jl rocm 2,2,1,1
+mpiexecjl --project -n 4 julia test/test_fderivative.jl rocm 2,2,1,1
+```
+
+Repeat with `1,1,1,4` for a time-only split. The halo check compares raw values
+across the entire padded region after consecutive face and corner exchanges. It also
+checks a multi-block directional reduction. The derivative tests compare the owning
+rank's force projection with a global central finite difference for all eight SU(3)
+generators, with and without stout smearing. To exercise host staging or the
+communication-hiding preference in the derivative tests, set `MPI_IS_GPUAWARE` or
+`MPI_HIDE_COMMUNICATION` in `LocalPreferences.toml` and repeat precompilation.
